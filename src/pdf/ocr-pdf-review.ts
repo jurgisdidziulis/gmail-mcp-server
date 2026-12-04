@@ -70,13 +70,13 @@ export async function reviewPdfOcr(original:Buffer,maxPages=3,options:{forwardIn
  const incoming=options.forwardIncoming===true&&maxPages>3;
  if(!Number.isInteger(maxPages)||maxPages<1||maxPages>(incoming?50:3))return held('ocr_page_limit');
  if(active)return held('ocr_pdf_busy');
- const bytes=Buffer.from(original),sourceSha=hash(bytes),deadline=Date.now()+30000;
+ const bytes=Buffer.from(original),sourceSha=hash(bytes),deadline=Date.now()+(incoming?48000:30000);
  active=true;
  try{
   const preflight=await extractOriginalPdf(bytes,maxPages,{timeout:Math.min(15000,deadline-Date.now())});
   if(preflight.status!=='incomplete_stop'||!['needs_ocr_or_visual_review','annotations_or_forms_require_review'].includes(preflight.reason))return held(preflight.status==='complete'?'ocr_not_needed':preflight.reason??'ocr_preflight_failed');
   if(Date.now()>=deadline)return held('ocr_timeout');
-  const result=await render(bytes,maxPages,Math.min(10000,deadline-Date.now()),incoming);
+  const result=await render(bytes,maxPages,Math.min(incoming?18000:10000,deadline-Date.now()),incoming);
   if(!result||typeof result!=='object'||Array.isArray(result))return held('ocr_render_worker_contract');
   if(result.status==='incomplete_stop')return held(result.reason??'ocr_render_failed');
   if(keys(result)!=='extractor,page_count,pages,review_only,source_sha256,status,version'||result.status!=='rendered_for_review'||result.review_only!==true||result.source_sha256!==sourceSha||result.extractor!=='pdfjs-dist'||result.version!=='6.2.108'||!Number.isInteger(result.page_count)||result.page_count<1||result.page_count>maxPages||!Array.isArray(result.pages)||result.pages.length!==result.page_count)return held('ocr_render_worker_contract');
