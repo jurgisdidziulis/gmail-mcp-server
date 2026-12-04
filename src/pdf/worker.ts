@@ -2,6 +2,7 @@ import './network-deny.js';
 import {assertInertAnnotationReview,validateOriginalAnnotationDictionaries} from './annotation-review.js';
 import {collectTextNotes} from './note-review.js';
 import {collectTextFields} from './form-review.js';
+import {compactOcrRaster} from './compact-ocr-raster.js';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {dirname,join} from 'node:path';
@@ -43,6 +44,8 @@ try {
  if(req.ocrReview===true){
   if(req.maxPages>(req.forwardIncomingReview===true?50:3)){stop('ocr_page_limit');process.exit(0);}
   const {createCanvas}=require('@napi-rs/canvas');
+  const maxPageRasterBytes=2*1024*1024, maxDocumentRasterBytes=6*1024*1024;
+  const incomingPageTarget=Math.min(maxPageRasterBytes,Math.floor(maxDocumentRasterBytes/doc.numPages));
   const rendered:{page:number;width:number;height:number;raster_base64:string;raster_sha256:string}[]=[];let rasterBytes=0;
   for(let n=1;n<=doc.numPages;n++){
    const page=await doc.getPage(n),viewport=page.getViewport({scale:150/72});
@@ -51,8 +54,13 @@ try {
    const canvas=createCanvas(width,height);
    let png:Buffer;
    try {
-    await page.render({canvas,canvasContext:canvas.getContext('2d'),viewport,annotationMode:AnnotationMode.ENABLE,background:'rgb(255,255,255)'}).promise;
+    const context=canvas.getContext('2d');
+    await page.render({canvas,canvasContext:context,viewport,annotationMode:AnnotationMode.ENABLE,background:'rgb(255,255,255)'}).promise;
     png=canvas.toBuffer('image/png');
+    if(req.forwardIncomingReview===true && png.length>incomingPageTarget){
+     const compact=compactOcrRaster(context.getImageData(0,0,width,height).data,width,height);
+     if(compact.length<png.length)png=compact;
+    }
    } finally {
     // Drop the native surface and image cache before decoding the next page.
     canvas.width=1;
@@ -61,7 +69,7 @@ try {
     if(req.forwardIncomingReview===true) await doc.cleanup(true);
    }
    rasterBytes+=png.length;
-   if(png.length>2*1024*1024||rasterBytes>6*1024*1024){stop('ocr_raster_byte_limit');process.exit(0);}
+   if(png.length>maxPageRasterBytes||rasterBytes>maxDocumentRasterBytes){stop('ocr_raster_byte_limit');process.exit(0);}
    rendered.push({page:n,width,height,raster_base64:png.toString('base64'),raster_sha256:createHash('sha256').update(png).digest('hex')});
   }
   if(warnings.length){stop('parser_warning');process.exit(0);}
