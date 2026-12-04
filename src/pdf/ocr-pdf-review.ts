@@ -13,8 +13,21 @@ const keys=(value:any)=>Object.keys(value).sort().join(',');
 const held=(reason:string)=>({status:'incomplete_stop',reason,review_only:true,extraction_complete:false});
 let active=false;
 
+const MIB = 1024 * 1024;
+const STANDARD_RENDER_RSS = 256 * MIB;
+const INCOMING_RENDER_RSS_MAX = 512 * MIB;
+const STARTUP_RESERVE = 192 * MIB;
+const RUNNING_RESERVE = 96 * MIB;
+const availableMemory = () => typeof process.availableMemory === 'function' ? process.availableMemory() : 0;
+
+export function rendererMemoryBudget(forwardIncoming: boolean, availableBytes: number): number {
+ if (!forwardIncoming || !Number.isSafeInteger(availableBytes) || availableBytes <= 0) return STANDARD_RENDER_RSS;
+ return Math.max(STANDARD_RENDER_RSS, Math.min(INCOMING_RENDER_RSS_MAX, availableBytes - STARTUP_RESERVE));
+}
+
 async function render(bytes:Buffer,maxPages:number,timeout:number,forwardIncoming=false):Promise<any>{
  return await new Promise(resolveResult=>{
+  const rssBudget=rendererMemoryBudget(process.platform==='linux'&&forwardIncoming,availableMemory());
   const args=['--permission','--allow-fs-read='+resolve(root,'dist/pdf'),'--allow-fs-read='+resolve(root,'node_modules'),'--allow-addons','--max-old-space-size=128','--disable-proto=throw','--disallow-code-generation-from-strings',worker];
   const drop=process.platform==='linux'&&process.getuid?.()===0?{uid:65534,gid:65534}:{};
   const child=spawn(process.execPath,args,{stdio:['pipe','pipe','pipe'],env:{NODE_ENV:'production',LANG:'C.UTF-8'},...drop});
@@ -29,7 +42,8 @@ async function render(bytes:Buffer,maxPages:number,timeout:number,forwardIncomin
    if(process.platform!=='linux'||!child.pid)return;
    void readFile('/proc/'+child.pid+'/status','utf8').then(s=>{
     const rss=/^VmRSS:\s+(\d+)\s+kB/m.exec(s);
-    if(rss&&Number(rss[1])>256*1024)finish(held('ocr_render_memory_limit'));
+    const underPressure=rssBudget>STANDARD_RENDER_RSS&&availableMemory()<RUNNING_RESERVE;
+    if((rss&&Number(rss[1])*1024>rssBudget)||underPressure)finish(held('ocr_render_memory_limit'));
    }).catch((e:NodeJS.ErrnoException)=>{if(e.code!=='ENOENT')finish(held('ocr_render_memory_monitor_unavailable'));});
   },25);
   child.on('error',()=>finish(held('ocr_render_worker_failure')));

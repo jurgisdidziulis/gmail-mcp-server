@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile,access} from 'node:fs/promises';
 import {scan} from './fixtures/scan.mjs';
-import {reviewPdfOcr} from '../dist/pdf/ocr-pdf-review.js';
+import {rendererMemoryBudget,reviewPdfOcr} from '../dist/pdf/ocr-pdf-review.js';
 const available=await Promise.all([access('/usr/bin/tesseract'),access('/usr/share/tesseract-ocr/5/tessdata/eng.traineddata')]).then(()=>true,()=>false);
 const actual=(name,fn)=>test(name,{skip:available?false:'local Tesseract/model unavailable; not downloaded'},fn);
 actual('actual scanned PDF renders and OCRs with original/page/engine provenance',async()=>{
@@ -39,4 +39,12 @@ actual('ordinary text PDFs do not become OCR candidates',async()=>{
 test('OCR-specific page/input caps fail before extraction',async()=>{
  assert.equal((await reviewPdfOcr(Buffer.alloc(8*1024*1024+1))).reason,'byte_limit');
  for(const max of [0,4,NaN])assert.equal((await reviewPdfOcr(scan(),max)).reason,'ocr_page_limit');
+});
+test('only forward incoming OCR can use spare memory and both limits stay bounded',()=>{
+ const mib=1024*1024;
+ assert.equal(rendererMemoryBudget(false,1024*mib),256*mib);
+ assert.equal(rendererMemoryBudget(true,0),256*mib);
+ assert.equal(rendererMemoryBudget(true,400*mib),256*mib);
+ assert.equal(rendererMemoryBudget(true,576*mib),384*mib);
+ assert.equal(rendererMemoryBudget(true,4096*mib),512*mib);
 });
